@@ -126,13 +126,11 @@ async function handleJobRoutes(request, url, env) {
       params.push(remote);
     }
     if (type) {
-      if (type.length >= 3) {
-        where.push("jobs.rowid IN (SELECT rowid FROM jobs_search_fts WHERE jobs_search_fts MATCH ?)");
-        params.push("employment_type : " + ftsPhrase(type));
-      } else {
-        where.push("lower(employment_type) LIKE ?");
-        params.push("%" + type + "%");
-      }
+      // Employment type is a small category filter. Read the source column
+      // directly so this filter does not depend on the optional FTS migration
+      // having been applied or on the FTS table's employment_type schema.
+      where.push("lower(COALESCE(employment_type, '')) LIKE ?");
+      params.push("%" + type + "%");
     }
     const clause = where.join(" AND ");
     const query = "SELECT ats, board_key, external_id, company, title, department, team, employment_type, location, remote_status, published_at, first_seen_at, last_seen_at, status, job_url, apply_url, source_url, COUNT(*) OVER() AS total_count FROM jobs WHERE " + clause + " ORDER BY published_at DESC, last_seen_at DESC LIMIT ? OFFSET ?";
