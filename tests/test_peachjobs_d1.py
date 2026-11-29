@@ -11,7 +11,10 @@ class PeachJobsD1EfficiencyTests(unittest.TestCase):
         self.assertIn("tokenize='trigram'", MIGRATION)
         self.assertIn("jobs_search_fts MATCH ?", WORKER)
         self.assertIn("location : ", WORKER)
-        self.assertIn("employment_type : ", WORKER)
+        # Employment type uses the source column directly; it must not depend
+        # on the optional FTS index or its migration state.
+        self.assertIn("lower(COALESCE(employment_type, '')) LIKE ?", WORKER)
+        self.assertNotIn("employment_type : ", WORKER)
         self.assertIn("COUNT(*) OVER() AS total_count", WORKER)
         # The API no longer runs a separate COUNT query for each search.
         self.assertNotIn('prepare("SELECT COUNT(*) AS n FROM jobs WHERE " + clause)', WORKER)
