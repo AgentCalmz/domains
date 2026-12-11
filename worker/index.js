@@ -51,100 +51,152 @@ function jobAdmin(request, env) {
   return !!token && request.headers.get("Authorization") === "Bearer " + token;
 }
 
-async function handleJobRoutes(request, url, env) {
+async function cachedJobResponse(url, ctx, producer) {
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  let cacheKey = null;
+  if (cache) {
+    const keyUrl = new URL(url.toString());
+    keyUrl.pathname = "/__cache" + keyUrl.pathname;
+    keyUrl.searchParams.sort();
+    cacheKey = new Request(keyUrl.toString(), { method: "GET" });
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+    } catch {
+      // A cache miss or cache-service hiccup must never block live search.
+    }
+  }
+  const response = await producer();
+  if (cache && cacheKey && response.status === 200 && ctx) {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+  }
+  return response;
+}
+
+async function handleJobRoutes(request, url, env, ctx) {
   const now = new Date();
   const nowIso = now.toISOString();
 
   if (url.pathname === "/v1/jobs/health" && request.method === "GET") {
-    if (!env.JOBS_DB) return json({ ok: false, service: "teampeach-jobs", error: "JOBS_DB binding is not configured." }, 503);
-    const result = await env.JOBS_DB.prepare("SELECT COUNT(*) AS total FROM jobs").all();
-    const meta = result.meta || {};
-    return json({
-      ok: true, service: "teampeach-jobs", database: "ready",
-      total: Number(result.results?.[0]?.total || 0), window_days: 30,
-      database_size_bytes: Number(meta.size_after || 0),
-      rows_read: Number(meta.rows_read || 0),
-      rows_written: Number(meta.rows_written || 0),
-    }, 200, { "Cache-Control": "public, max-age=30, s-maxage=60" });
+    return cachedJobResponse(url, ctx, async () => {
+      if (!env.JOBS_DB) return json({ ok: false, service: "teampeach-jobs", error: "JOBS_DB binding is not configured." }, 503);
+      const result = await env.JOBS_DB.prepare("SELECT COUNT(*) AS total FROM jobs").all();
+      const meta = result.meta || {};
+      return json({
+        ok: true, service: "teampeach-jobs", database: "ready",
+        total: Number(result.results?.[0]?.total || 0), window_days: 30,
+        database_size_bytes: Number(meta.size_after || 0),
+        rows_read: Number(meta.rows_read || 0),
+        rows_written: Number(meta.rows_written || 0),
+      }, 200, { "Cache-Control": "public, max-age=300, s-maxage=300" });
+    });
   }
 
   if (url.pathname === "/v1/jobs/stats" && request.method === "GET") {
-    if (!env.JOBS_DB) return json({ ok: false, error: "Jobs database is not configured." }, 503);
-    const cutoff = new Date(now.getTime() - 30 * 86400000).toISOString();
-    const [totals, run] = await Promise.all([
-      env.JOBS_DB.prepare("SELECT COUNT(*) AS jobs, COUNT(DISTINCT company) AS employers FROM jobs WHERE published_at >= ? AND status != 'closed'").bind(cutoff).first(),
-      env.JOBS_DB.prepare("SELECT id, collected_at, boards_total, boards_succeeded, boards_with_errors, jobs_sent, days FROM job_collection_runs ORDER BY id DESC LIMIT 1").first(),
-    ]);
-    return json({
-      ok: true, database: "ready", window_days: 30,
-      jobs: Number(totals?.jobs || 0),
-      employers: Number(totals?.employers || 0),
-      latest_collection: run || null,
-    }, 200, { "Cache-Control": "public, max-age=60, s-maxage=120" });
+    return cachedJobResponse(url, ctx, async () => {
+      if (!env.JOBS_DB) return json({ ok: false, error: "Jobs database is not configured." }, 503);
+      const cutoff = new Date(now.getTime() - 30 * 86400000).toISOString();
+      const [totals, run] = await Promise.all([
+        env.JOBS_DB.prepare("SELECT COUNT(*) AS jobs, COUNT(DISTINCT company) AS employers FROM jobs WHERE published_at >= ? AND status != 'closed'").bind(cutoff).first(),
+        env.JOBS_DB.prepare("SELECT id, collected_at, boards_total, boards_succeeded, jobs_sent, days FROM job_collection_runs ORDER BY id DESC LIMIT 1").first(),
+      ]);
+      return json({
+        ok: true, database: "ready", window_days: 30,
+        jobs: Number(totals?.jobs || 0),
+        employers: Number(totals?.employers || 0),
+        latest_collection: run || null,
+      }, 200, { "Cache-Control": "public, max-age=300, s-maxage=300" });
+    });
   }
 
   if (url.pathname === "/v1/jobs" && request.method === "GET") {
-    if (!env.JOBS_DB) return json({ ok: false, error: "Jobs database is not configured." }, 503);
-    const days = Math.max(1, Math.min(30, Number(url.searchParams.get("days") || 30)));
-    const page = Math.max(1, Math.min(10000, Number(url.searchParams.get("page") || 1)));
-    const limit = Math.max(1, Math.min(50, Number(url.searchParams.get("limit") || 20)));
-    const q = jobText(url.searchParams.get("q"), 100).toLowerCase();
-    const location = jobText(url.searchParams.get("location") || url.searchParams.get("country"), 100).toLowerCase();
-    const remote = jobText(url.searchParams.get("remote"), 20).toLowerCase();
-    const type = jobText(url.searchParams.get("type"), 50).toLowerCase();
-    const where = ["published_at >= ?", "status != 'closed'"];
-    const params = [new Date(now.getTime() - days * 86400000).toISOString()];
+    return cachedJobResponse(url, ctx, async () => {
+      if (!env.JOBS_DB) return json({ ok: false, error: "Jobs database is not configured." }, 503);
+      const days = Math.max(1, Math.min(30, Number(url.searchParams.get("days") || 30)));
+      const page = Math.max(1, Math.min(10000, Number(url.searchParams.get("page") || 1)));
+      const limit = Math.max(1, Math.min(50, Number(url.searchParams.get("limit") || 20)));
+      const q = jobText(url.searchParams.get("q"), 100).toLowerCase();
+      const location = jobText(url.searchParams.get("location") || url.searchParams.get("country"), 100).toLowerCase();
+      const remote = jobText(url.searchParams.get("remote"), 20).toLowerCase();
+      const type = jobText(url.searchParams.get("type"), 50).toLowerCase();
+      const queryTokens = q.split(/[\\s,]+/).filter(Boolean).slice(0, 8);
+      const locationTokens = location.split(/[\\s,]+/).filter(Boolean).slice(0, 5);
+      const ftsPhrase = (value) => '"' + String(value).replace(/"/g, '""') + '"';
 
-    // Treat multi-word searches as terms, not one exact phrase. Every term must
-    // occur in at least one searchable field, so "data analyst" also finds
-    // "Analyst, Data" and "Lagos Nigeria" matches "Lagos, Nigeria".
-    const queryTokens = q.split(/[\s,]+/).filter(Boolean).slice(0, 8);
-    const ftsPhrase = (value) => '"' + String(value).replace(/"/g, '""') + '"';
-    for (const token of queryTokens) {
-      if (token.length >= 3) {
-        where.push("jobs.rowid IN (SELECT rowid FROM jobs_search_fts WHERE jobs_search_fts MATCH ?)");
-        params.push(ftsPhrase(token));
-      } else {
-        const pattern = "%" + token + "%";
-        where.push("(lower(title) LIKE ? OR lower(company) LIKE ? OR lower(location) LIKE ? OR lower(department) LIKE ? OR lower(team) LIKE ?)");
-        params.push(pattern, pattern, pattern, pattern, pattern);
+      function buildSearch(useFts) {
+        const where = ["published_at >= ?", "status != 'closed'"];
+        const params = [new Date(now.getTime() - days * 86400000).toISOString()];
+        // Each query term must occur in a searchable field. FTS5 trigram is used
+        // when the optional index is installed; LIKE remains compatible with older D1.
+        for (const token of queryTokens) {
+          if (useFts && token.length >= 3) {
+            where.push("jobs.rowid IN (SELECT rowid FROM jobs_search_fts WHERE jobs_search_fts MATCH ?)");
+            params.push(ftsPhrase(token));
+          } else {
+            const pattern = "%" + token + "%";
+            where.push("(lower(title) LIKE ? OR lower(company) LIKE ? OR lower(location) LIKE ? OR lower(department) LIKE ? OR lower(team) LIKE ?)");
+            params.push(pattern, pattern, pattern, pattern, pattern);
+          }
+        }
+        for (const token of locationTokens) {
+          if (useFts && token.length >= 3) {
+            where.push("jobs.rowid IN (SELECT rowid FROM jobs_search_fts WHERE jobs_search_fts MATCH ?)");
+            params.push("location : " + ftsPhrase(token));
+          } else {
+            where.push("lower(location) LIKE ?");
+            params.push("%" + token + "%");
+          }
+        }
+        if (remote && remote !== "any") {
+          where.push("remote_status = ?");
+          params.push(remote);
+        }
+        if (type) {
+          if (useFts && type.length >= 3) {
+            where.push("jobs.rowid IN (SELECT rowid FROM jobs_search_fts WHERE jobs_search_fts MATCH ?)");
+            params.push("employment_type : " + ftsPhrase(type));
+          } else {
+            where.push("lower(COALESCE(employment_type, '')) LIKE ?");
+            params.push("%" + type + "%");
+          }
+        }
+        const clause = where.join(" AND ");
+        // Read one extra row to determine whether another page exists instead
+        // of counting every matching row for every filter request.
+        const sql = "SELECT ats, board_key, external_id, company, title, department, team, employment_type, location, remote_status, published_at, first_seen_at, last_seen_at, status, job_url, apply_url, source_url FROM jobs WHERE " + clause + " ORDER BY published_at DESC, last_seen_at DESC LIMIT ? OFFSET ?";
+        return { sql, params };
       }
-    }
 
-    const locationTokens = location.split(/[\s,]+/).filter(Boolean).slice(0, 5);
-    for (const token of locationTokens) {
-      if (token.length >= 3) {
-        where.push("jobs.rowid IN (SELECT rowid FROM jobs_search_fts WHERE jobs_search_fts MATCH ?)");
-        params.push("location : " + ftsPhrase(token));
-      } else {
-        where.push("lower(location) LIKE ?");
-        params.push("%" + token + "%");
+      let indexed = true;
+      let plan = buildSearch(true);
+      let result;
+      try {
+        result = await env.JOBS_DB.prepare(plan.sql).bind(...plan.params, limit + 1, (page - 1) * limit).all();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const missingSearchIndex = /no such table: .*jobs_search_fts|no such column: employment_type/i.test(detail);
+        if (!missingSearchIndex) throw error;
+        indexed = false;
+        plan = buildSearch(false);
+        result = await env.JOBS_DB.prepare(plan.sql).bind(...plan.params, limit + 1, (page - 1) * limit).all();
       }
-    }
-    if (remote && remote !== "any") {
-      where.push("remote_status = ?");
-      params.push(remote);
-    }
-    if (type) {
-      // Employment type is a small category filter. Read the source column
-      // directly so this filter does not depend on the optional FTS migration
-      // having been applied or on the FTS table's employment_type schema.
-      where.push("lower(COALESCE(employment_type, '')) LIKE ?");
-      params.push("%" + type + "%");
-    }
-    const clause = where.join(" AND ");
-    const query = "SELECT ats, board_key, external_id, company, title, department, team, employment_type, location, remote_status, published_at, first_seen_at, last_seen_at, status, job_url, apply_url, source_url, COUNT(*) OVER() AS total_count FROM jobs WHERE " + clause + " ORDER BY published_at DESC, last_seen_at DESC LIMIT ? OFFSET ?";
-    const result = await env.JOBS_DB.prepare(query).bind(...params, limit, (page - 1) * limit).all();
-    const total = Number(result.results?.[0]?.total_count || 0);
-    return json({
-      ok: true,
-      days,
-      total,
-      page,
-      limit,
-      has_more: page * limit < total,
-      results: (result.results || []).map(({ total_count, ...job }) => job),
-    }, 200, { "Cache-Control": "public, max-age=30, s-maxage=60" });
+
+      const rows = result.results || [];
+      const hasMore = rows.length > limit;
+      const visible = rows.slice(0, limit);
+      const totalLowerBound = (page - 1) * limit + visible.length;
+      return json({
+        ok: true,
+        days,
+        total: totalLowerBound,
+        total_is_estimate: hasMore,
+        page,
+        limit,
+        has_more: hasMore,
+        search_mode: indexed ? "indexed" : "compatibility",
+        results: visible,
+      }, 200, { "Cache-Control": "public, max-age=60, s-maxage=120" });
+    });
   }
 
   if (url.pathname.startsWith("/v1/ingest/")) {
@@ -671,7 +723,7 @@ async function handleRequest(request, env, ctx) {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
-  const jobResponse = await handleJobRoutes(request, url, env);
+  const jobResponse = await handleJobRoutes(request, url, env, ctx);
   if (jobResponse) return jobResponse;
 
   if (request.method !== "GET") {
