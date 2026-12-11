@@ -11,12 +11,14 @@ class PeachJobsD1EfficiencyTests(unittest.TestCase):
         self.assertIn("tokenize='trigram'", MIGRATION)
         self.assertIn("jobs_search_fts MATCH ?", WORKER)
         self.assertIn("location : ", WORKER)
-        # Employment type uses the source column directly; it must not depend
-        # on the optional FTS index or its migration state.
+        # The FTS migration also covers employment type. If it has not been
+        # applied yet, the Worker transparently retries through bounded LIKE filters.
+        self.assertIn("employment_type : ", WORKER)
         self.assertIn("lower(COALESCE(employment_type, '')) LIKE ?", WORKER)
-        self.assertNotIn("employment_type : ", WORKER)
-        self.assertIn("COUNT(*) OVER() AS total_count", WORKER)
-        # The API no longer runs a separate COUNT query for each search.
+        self.assertIn("missingSearchIndex", WORKER)
+        self.assertIn("limit + 1", WORKER)
+        self.assertNotIn("COUNT(*) OVER() AS total_count", WORKER)
+        # The old standalone exact-count query is also gone.
         self.assertNotIn('prepare("SELECT COUNT(*) AS n FROM jobs WHERE " + clause)', WORKER)
 
     def test_fts_is_kept_in_sync_and_backfilled(self):
@@ -52,6 +54,13 @@ class PeachJobsD1EfficiencyTests(unittest.TestCase):
         self.assertIn("database_size_bytes", WORKER)
         self.assertIn("rows_read", WORKER)
         self.assertIn("rows_written", WORKER)
+
+    def test_public_job_reads_use_the_edge_cache_before_d1(self):
+        self.assertIn("async function cachedJobResponse", WORKER)
+        self.assertIn('keyUrl.pathname = "/__cache" + keyUrl.pathname', WORKER)
+        self.assertIn("const cached = await cache.match(cacheKey)", WORKER)
+        self.assertIn("ctx.waitUntil(cache.put(cacheKey, response.clone())", WORKER)
+        self.assertIn('handleJobRoutes(request, url, env, ctx)', WORKER)
 
 
 if __name__ == "__main__":
