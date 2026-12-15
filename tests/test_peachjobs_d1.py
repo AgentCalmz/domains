@@ -7,6 +7,10 @@ MIGRATION = (ROOT / "jobs" / "migrations" / "0002_jobs_search_fts.sql").read_tex
 
 
 class PeachJobsD1EfficiencyTests(unittest.TestCase):
+    def test_multiword_keyword_and_location_filters_split_on_whitespace(self):
+        self.assertIn(r'q.split(/[\s,]+/)', WORKER)
+        self.assertIn(r'location.split(/[\s,]+/)', WORKER)
+
     def test_search_uses_trigram_fts_for_substring_filters(self):
         self.assertIn("tokenize='trigram'", MIGRATION)
         self.assertIn("jobs_search_fts MATCH ?", WORKER)

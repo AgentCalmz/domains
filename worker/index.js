@@ -119,8 +119,8 @@ async function handleJobRoutes(request, url, env, ctx) {
       const location = jobText(url.searchParams.get("location") || url.searchParams.get("country"), 100).toLowerCase();
       const remote = jobText(url.searchParams.get("remote"), 20).toLowerCase();
       const type = jobText(url.searchParams.get("type"), 50).toLowerCase();
-      const queryTokens = q.split(/[\\s,]+/).filter(Boolean).slice(0, 8);
-      const locationTokens = location.split(/[\\s,]+/).filter(Boolean).slice(0, 5);
+      const queryTokens = q.split(/[\s,]+/).filter(Boolean).slice(0, 8);
+      const locationTokens = location.split(/[\s,]+/).filter(Boolean).slice(0, 5);
       const ftsPhrase = (value) => '"' + String(value).replace(/"/g, '""') + '"';
 
       function buildSearch(useFts) {
