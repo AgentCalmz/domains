@@ -119,6 +119,10 @@ async function handleJobRoutes(request, url, env, ctx) {
       const location = jobText(url.searchParams.get("location") || url.searchParams.get("country"), 100).toLowerCase();
       const remote = jobText(url.searchParams.get("remote"), 20).toLowerCase();
       const type = jobText(url.searchParams.get("type"), 50).toLowerCase();
+      const source = jobText(url.searchParams.get("source") || url.searchParams.get("ats"), 20).toLowerCase();
+      if (source && source !== "any" && !JOB_ATS.has(source)) {
+        return json({ ok: false, error: "Unsupported job source. Choose Ashby, Greenhouse or Lever." }, 400);
+      }
       const queryTokens = q.split(/[\s,]+/).filter(Boolean).slice(0, 8);
       const locationTokens = location.split(/[\s,]+/).filter(Boolean).slice(0, 5);
       const ftsPhrase = (value) => '"' + String(value).replace(/"/g, '""') + '"';
@@ -150,6 +154,10 @@ async function handleJobRoutes(request, url, env, ctx) {
         if (remote && remote !== "any") {
           where.push("remote_status = ?");
           params.push(remote);
+        }
+        if (source && source !== "any") {
+          where.push("ats = ?");
+          params.push(source);
         }
         if (type) {
           if (useFts && type.length >= 3) {
