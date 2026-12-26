@@ -11,6 +11,13 @@ class PeachJobsD1EfficiencyTests(unittest.TestCase):
         self.assertIn(r'q.split(/[\s,]+/)', WORKER)
         self.assertIn(r'location.split(/[\s,]+/)', WORKER)
 
+    def test_search_supports_validated_ats_source_filter(self):
+        self.assertIn('url.searchParams.get("source") || url.searchParams.get("ats")', WORKER)
+        self.assertIn('!JOB_ATS.has(source)', WORKER)
+        self.assertIn('where.push("ats = ?")', WORKER)
+        self.assertIn('params.push(source)', WORKER)
+        self.assertIn('Choose Ashby, Greenhouse or Lever.', WORKER)
+
     def test_search_uses_trigram_fts_for_substring_filters(self):
         self.assertIn("tokenize='trigram'", MIGRATION)
         self.assertIn("jobs_search_fts MATCH ?", WORKER)
